@@ -11,10 +11,12 @@ export const WORD_BANK = [
 ]
 
 // Pick `count` random words and join them into one passage string.
+// The same word never appears twice in a row.
 export function generatePassage(count = 50) {
   const words = []
-  for (let i = 0; i < count; i++) {
-    words.push(WORD_BANK[Math.floor(Math.random() * WORD_BANK.length)])
+  while (words.length < count) {
+    const word = WORD_BANK[Math.floor(Math.random() * WORD_BANK.length)]
+    if (word !== words[words.length - 1]) words.push(word) // otherwise pick again
   }
   return words.join(' ')
 }

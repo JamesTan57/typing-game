@@ -49,20 +49,57 @@ function ProgressBar({ percent, label }) {
   )
 }
 
-function Passage({ passage, typed }) {
+// Pixel position for a spot in the passage. `position` can be a fraction:
+// 3.5 means halfway through the 4th character, which is what makes movement smooth.
+function caretPosition(chars, position) {
+  const index = Math.min(Math.floor(position), chars.length - 1)
+  const fraction = Math.min(1, position - index)
+  const char = chars[index]
+  return { x: char.offsetLeft + char.offsetWidth * fraction, y: char.offsetTop, height: char.offsetHeight }
+}
+
+function moveCaret(caret, { x, y, height }) {
+  caret.style.transform = `translate(${x}px, ${y}px)`
+  caret.style.height = `${height}px`
+}
+
+function Passage({ passage, typed, status, startTime, elapsed, paceWpm }) {
+  const textRef = useRef(null)
+  const userCaretRef = useRef(null)
+  const paceCaretRef = useRef(null)
+
+  // Move both carets once per screen frame. They're moved directly through refs,
+  // so React doesn't have to re-render the whole passage 60 times a second.
+  useEffect(() => {
+    let frame
+    function update() {
+      const chars = textRef.current.children
+      const seconds = status === 'racing' ? (Date.now() - startTime) / 1000 : elapsed
+      const paceChars = (paceWpm * 5 * seconds) / 60 // 1 word = 5 characters
+      moveCaret(userCaretRef.current, caretPosition(chars, typed.length))
+      moveCaret(paceCaretRef.current, caretPosition(chars, paceChars))
+      frame = requestAnimationFrame(update)
+    }
+    update()
+    return () => cancelAnimationFrame(frame)
+  }, [passage, typed, status, startTime, elapsed, paceWpm])
+
   return (
-    <p className="passage" aria-label="Passage to type">
-      {passage.split('').map((char, i) => {
-        let status = 'untyped'
-        if (i < typed.length) status = typed[i] === char ? 'correct' : 'incorrect'
-        if (i === typed.length) status += ' current'
-        return (
-          <span key={i} className={status}>
-            {char}
-          </span>
-        )
-      })}
-    </p>
+    <div className="passage-box">
+      <p className="passage" ref={textRef} aria-label="Passage to type">
+        {passage.split('').map((char, i) => {
+          let status = 'untyped'
+          if (i < typed.length) status = typed[i] === char ? 'correct' : 'incorrect'
+          return (
+            <span key={i} className={status}>
+              {char}
+            </span>
+          )
+        })}
+      </p>
+      <div ref={paceCaretRef} className="caret pace-caret" aria-hidden="true" />
+      <div ref={userCaretRef} className="caret user-caret" aria-hidden="true" />
+    </div>
   )
 }
 
@@ -74,7 +111,20 @@ function App() {
   const [startTime, setStartTime] = useState(0)
   const [elapsed, setElapsed] = useState(0) // seconds
   const [showSettings, setShowSettings] = useState(false)
+  const [mtStats, setMtStats] = useState(null) // real Monkeytype summary from our server
+  const [mtError, setMtError] = useState('')
   const inputRef = useRef(null)
+
+  // Load my real Monkeytype stats once, when the page opens.
+  useEffect(() => {
+    fetch('/api/stats')
+      .then(async (res) => {
+        const body = await res.json()
+        if (!res.ok) throw new Error(body.error || 'Request failed')
+        setMtStats(body)
+      })
+      .catch((err) => setMtError(err.message))
+  }, [])
 
   // Tick the clock while racing.
   useEffect(() => {
@@ -83,27 +133,34 @@ function App() {
     return () => clearInterval(id)
   }, [status, startTime])
 
-  function startRace() {
-    setPassage(generatePassage(wordCount)) // one passage, shared by both players
-    setTyped('')
-    setElapsed(0)
-    setStartTime(Date.now())
-    setStatus('racing')
-    setTimeout(() => inputRef.current?.focus(), 0)
-  }
-
-  function restart() {
-    setPassage(generatePassage(wordCount))
+  // Get a fresh passage (shared by both players) and wait for the first keystroke.
+  function resetRace(count) {
+    setPassage(generatePassage(count))
     setTyped('')
     setElapsed(0)
     setStatus('idle')
   }
 
+  function restart() {
+    resetRace(wordCount)
+    // The input is disabled after a finished race, so focus it after React re-enables it.
+    setTimeout(() => inputRef.current?.focus(), 0)
+  }
+
   function handleChange(e) {
     const value = e.target.value.slice(0, passage.length)
     setTyped(value)
+
+    // The first character typed starts the race.
+    let start = startTime
+    if (status === 'idle' && value.length > 0) {
+      start = Date.now()
+      setStartTime(start)
+      setStatus('racing')
+    }
+
     if (value.length === passage.length) {
-      setElapsed((Date.now() - startTime) / 1000)
+      setElapsed((Date.now() - start) / 1000)
       setStatus('finished')
     }
   }
@@ -117,7 +174,10 @@ function App() {
   const progress = (typed.length / passage.length) * 100
 
   // Placeholder opponent progress: what a steady typist at OPPONENT.wpm would have typed.
-  const opponentChars = OPPONENT.wpm * 5 * minutes
+  const opponent = mtStats
+    ? { wpm: mtStats.avgWpm, accuracy: Math.round(mtStats.avgAccuracy) }
+    : OPPONENT
+  const opponentChars = opponent.wpm * 5 * minutes
   const opponentProgress = Math.min(100, (opponentChars / passage.length) * 100)
 
   return (
@@ -130,7 +190,11 @@ function App() {
             Words
             <select
               value={wordCount}
-              onChange={(e) => setWordCount(Number(e.target.value))}
+              onChange={(e) => {
+                const count = Number(e.target.value)
+                setWordCount(count)
+                resetRace(count)
+              }}
               disabled={status === 'racing'}
             >
               <option value={25}>25</option>
@@ -138,7 +202,6 @@ function App() {
               <option value={75}>75</option>
             </select>
           </label>
-          <span className="muted">Takes effect on the next race.</span>
         </section>
       )}
 
@@ -146,14 +209,29 @@ function App() {
         <section className="panel">
           <h2 className="panel-title">My Monkeytype Stats</h2>
           <div className="stats">
-            <Stat label="avg wpm" value={OPPONENT.wpm} />
-            <Stat label="accuracy" value={`${OPPONENT.accuracy}%`} />
+            <Stat label="avg wpm" value={opponent.wpm} />
+            <Stat label="accuracy" value={`${opponent.accuracy}%`} />
+            {mtStats && <Stat label="consistency" value={`${Math.round(mtStats.avgConsistency)}%`} />}
+            {mtStats && <Stat label="best wpm" value={mtStats.bestWpm} />}
           </div>
           <ProgressBar percent={opponentProgress} label="Opponent progress" />
-          <p className="note">Placeholder values, not real data.</p>
+          <p className="note">
+            {mtStats
+              ? `Average of my last ${mtStats.testCount} Monkeytype tests.`
+              : mtError
+                ? `Couldn't load real stats (${mtError}). Showing placeholder values.`
+                : 'Loading my Monkeytype stats…'}
+          </p>
         </section>
 
-        <Passage passage={passage} typed={typed} />
+        <Passage
+          passage={passage}
+          typed={typed}
+          status={status}
+          startTime={startTime}
+          elapsed={elapsed}
+          paceWpm={opponent.wpm}
+        />
 
         <input
           ref={inputRef}
@@ -161,8 +239,9 @@ function App() {
           type="text"
           value={typed}
           onChange={handleChange}
-          disabled={status !== 'racing'}
-          placeholder={status === 'racing' ? 'Start typing…' : 'Press Start Race to begin'}
+          disabled={status === 'finished'}
+          autoFocus
+          placeholder={status === 'finished' ? 'Press Restart to race again' : 'Start typing to begin…'}
           aria-label="Type the passage here"
           autoComplete="off"
           autoCorrect="off"
@@ -181,15 +260,12 @@ function App() {
           <ProgressBar percent={progress} label="Your progress" />
           {status === 'finished' && (
             <p className="result">
-              Finished: {wpm} wpm vs {OPPONENT.wpm} wpm (placeholder).
+              Finished: {wpm} wpm vs {opponent.wpm} wpm{mtStats ? '' : ' (placeholder)'}.
             </p>
           )}
         </section>
 
         <div className="controls">
-          <button type="button" className="button primary" onClick={startRace} disabled={status === 'racing'}>
-            Start Race
-          </button>
           <button type="button" className="button" onClick={restart}>
             Restart
           </button>

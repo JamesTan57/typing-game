@@ -151,9 +151,29 @@
   text-decoration: underline;
 }
 
-.passage .current {
-  border-left: 2px solid var(--accent);
-  margin-left: -2px;
+/* Carets: positioned on top of the passage by Passage in App.jsx */
+.passage-box {
+  position: relative;
+}
+
+.caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.user-caret {
+  background: var(--accent);
+  transition: transform 0.1s ease-out; /* glide between characters */
+}
+
+/* No transition here: it already moves a little every frame. */
+.pace-caret {
+  background: var(--muted);
 }
 
 /* Input */
@@ -193,18 +213,8 @@
   cursor: pointer;
 }
 
-.button:hover:not(:disabled) {
+.button:hover {
   border-color: var(--accent);
-}
-
-.button.primary {
-  background: var(--accent);
-  color: var(--bg);
-}
-
-.button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 @media (max-width: 600px) {
